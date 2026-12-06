@@ -18,9 +18,9 @@ metadata:
 最初に以下を確認し、状況に応じてルートを分岐する。
 
 ```bash
-# 1. 配布バンドルの zip / 展開済みディレクトリがあるか
-ls -la ~/Downloads/gws-skill-bundle* 2>/dev/null
-ls -la ./gws-skill-bundle* 2>/dev/null
+# 1. リポジトリが clone 済みか（ディレクトリ名は gws-skills-ja）
+ls -d ./gws-skills-ja 2>/dev/null
+ls -la ./bootstrap.sh 2>/dev/null
 
 # 2. gws / gcloud / node が既に入っているか
 which gws gcloud node 2>&1
@@ -31,29 +31,30 @@ gws --version 2>&1
 
 | 状況 | 取るルート |
 |------|-----------|
-| 配布バンドルがある + 何も入っていない | **ルートA: bootstrap.sh 一発** |
-| バンドルがあり、gws は入っている | **ルートB: install-skills.sh のみ** |
-| バンドル無し、CLIだけ手動で入れたい | **ルートC: 手動セットアップ** |
+| clone 済み + 何も入っていない | **ルートA: bootstrap.sh 一発** |
+| clone 済みで、gws は入っている | **ルートB: install-skills.sh のみ** |
+| 未 clone で、CLIだけ手動で入れたい | **ルートC: 手動セットアップ** |
 
-ユーザに「配布バンドル(zip)を持っていますか?」と確認してからルートを決めること。
+ユーザに「https://github.com/masakakinoki/gws-skills-ja を clone 済みですか?」と確認してからルートを決めること。
 
 ---
 
 ## ルートA: bootstrap.sh で一発セットアップ (推奨)
 
 ```bash
-cd ~/Downloads      # zip がある場所
-unzip gws-skill-bundle.zip
-cd gws-skill-bundle
+git clone https://github.com/masakakinoki/gws-skills-ja.git
+cd gws-skills-ja
 bash bootstrap.sh
 ```
+
+既に `gws-skills-ja` がある場合は clone を飛ばし、そのディレクトリで `bash bootstrap.sh` を実行する。
 
 `bootstrap.sh` が以下を順番に確認・実行する。各ステップで必ず y/N 確認が出る。
 
 1. OS判定 (macOS / Linux)
-2. **Node.js** 有無 → 無ければ Homebrew で `node` を導入
-3. **gws CLI** 有無 → 無ければ `npm install -g @googleworkspace/cli`
-4. **gcloud CLI** 有無 → 無ければ Homebrew で `google-cloud-sdk` を導入
+2. **Node.js** 有無 → 無ければ macOS のみ Homebrew で `node` を導入（確認あり）。Linux は手動
+3. **gws CLI** 有無 → 無ければ `npm install -g @googleworkspace/cli`（確認あり。macOS / Linux 共通）
+4. **gcloud CLI** 有無 → 無ければ macOS のみ Homebrew で `google-cloud-sdk` を導入（確認あり）。Linux は手動（未導入でも続行可）
 5. **`gws auth setup --login`** 実行 → GCPプロジェクト作成・API一括有効化・OAuthクライアント作成・ブラウザでログイン (全部自動)
 6. スキル配置先を選択し、gws-* スキルを Claude Code / Codex のスキルディレクトリに配置
 7. 認証状態の確認
@@ -65,7 +66,7 @@ bash bootstrap.sh
 ## ルートB: スキルだけ入れる (gws 導入済みの人)
 
 ```bash
-cd gws-skill-bundle
+cd gws-skills-ja
 bash install-skills.sh
 ```
 
@@ -75,7 +76,7 @@ bash install-skills.sh
 
 ## ルートC: 手動セットアップ
 
-bootstrap.sh を使いたくない / 配布バンドルが無い場合の手順。詳細は references を読む。
+bootstrap.sh を使いたくない / リポジトリを clone しない場合の手順。詳細は references を読む。
 
 ```bash
 # macOS
