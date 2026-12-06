@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+GWS_CALENDAR_ROUTER_COMMAND="$(basename "$0")"
+GWS_CALENDAR_ROUTER_DEFAULT_CONFIG="${XDG_CONFIG_HOME:-${HOME}/.config}/gws-calendar-profiles.tsv"
+GWS_CALENDAR_ROUTER_CONFIG="${GWS_CALENDAR_PROFILES_FILE:-${GWS_CALENDAR_ROUTER_DEFAULT_CONFIG}}"
+
+gws_calendar_router_usage() {
+  cat <<'EOF'
+Usage:
+  gws-calendar-account <alias-or-email> <calendar-resource> <method> [flags]
+  gws-calendar-account status [alias-or-email]
+  gws-calendar-account resolve [alias-or-email]
+  gws-calendar-<alias> <calendar-resource> <method> [flags]
+  gws-calendar-<alias> status
+
+Examples:
+  gws-calendar-account work events list --params '{"calendarId":"primary"}'
+  gws-calendar-work events insert --params '{"calendarId":"primary"}' --json '{...}'
+  gws-calendar-account status
+
+The account is mandatory. There is no default profile.
+EOF
+}
+
+gws_calendar_router_die() {
+  local message="$1"
+  local exit_code="${2:-1}"
+  printf 'gws-calendar-account: %s\n' "$message" >&2
+  exit "$exit_code"
+}
+
+gws_calendar_router_require_config() {
+  [ -r "$GWS_CALENDAR_ROUTER_CONFIG" ] ||
+    gws_calendar_router_die "profile mapping not found: ${GWS_CALENDAR_ROUTER_CONFIG}" 66
+}
+
+gws_calendar_router_find_profile() {
+  local lookup="$1"
+  local line_number=0
+  local found=0
+  local profile_alias=""
+  local expected_user=""
+  local profile_dir=""
+  local extra_field=""
+
+  gws_calendar_router_require_config
+
+  GWS_CALENDAR_ROUTER_ALIAS=""
+  GWS_CALENDAR_ROUTER_EXPECTED_USER=""
+  GWS_CALENDAR_ROUTER_PROFILE_DIR=""
+
+  while IFS=$'\t' read -r profile_alias expected_user profile_dir extra_field ||
+    [ -n "${profile_alias}${expected_user}${profile_dir}${extra_field}" ]; do
+    line_number=$((line_number + 1))
+
+    case "$profile_alias" in
+      ''|'#'*) continue ;;
+    esac
+
+    [ -n "$expected_user" ] && [ -n "$profile_dir" ] && [ -z "$extra_field" ] ||
+      gws_calendar_router_die "invalid mapping at line ${line_number}; expected alias<TAB>email<TAB>absolute-config-dir" 65
+
+    case "$profile_alias" in
+      *[!a-zA-Z0-9._-]*)
+        gws_calendar_router_die "invalid alias '${profile_alias}' at line ${line_number}" 65
+        ;;
+    esac
+
+    case "$profile_dir" in
+      /*) ;;
+      *) gws_calendar_router_die "profile path must be absolute at line ${line_number}" 65 ;;
+    esac
+
+    if [ "$lookup" = "$profile_alias" ] || [ "$lookup" = "$expected_user" ]; then
+      [ "$found" -eq 0 ] ||
+        gws_calendar_router_die "ambiguous mapping for '${lookup}'" 65
+      found=1
+      GWS_CALENDAR_ROUTER_ALIAS="$profile_alias"
+      GWS_CALENDAR_ROUTER_EXPECTED_USER="$expected_user"
+      GWS_CALENDAR_ROUTER_PROFILE_DIR="$profile_dir"
+    fi
+  done < "$GWS_CALENDAR_ROUTER_CONFIG"
+
+  [ "$found" -eq 1 ] || return 1
+}
+
+gws_calendar_router_profile_env() {
+  env \
+    -u GOOGLE_WORKSPACE_CLI_TOKEN \
+    -u GOOGLE_APPLICATION_CREDENTIALS \
+    -u GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE \
+    -u GOOGLE_WORKSPACE_CLI_CLIENT_ID \
+    -u GOOGLE_WORKSPACE_CLI_CLIENT_SECRET \
+    GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$GWS_CALENDAR_ROUTER_PROFILE_DIR" \
+    "$@"
+}
+
+gws_calendar_router_preflight() {
+  local lookup="$1"
+  local status_json=""
+  local observed_user=""
+
+  command -v gws >/dev/null 2>&1 ||
+    gws_calendar_router_die "gws CLI is not installed or not on PATH" 127
+  command -v jq >/dev/null 2>&1 ||
+    gws_calendar_router_die "jq is required for fail-closed auth verification" 127
+
+  gws_calendar_router_find_profile "$lookup" ||
+    gws_calendar_router_die "unknown account '${lookup}'; run 'gws-calendar-account resolve'" 64
+
+  [ -d "$GWS_CALENDAR_ROUTER_PROFILE_DIR" ] ||
+    gws_calendar_router_die "profile directory not found for '${GWS_CALENDAR_ROUTER_ALIAS}'" 66
+
+  if ! status_json="$(gws_calendar_router_profile_env gws auth status 2>/dev/null)"; then
+    gws_calendar_router_die "auth status failed for '${GWS_CALENDAR_ROUTER_ALIAS}'" 69
+  fi
+
+  observed_user="$(printf '%s' "$status_json" | jq -er '.user // empty' 2>/dev/null)" ||
+    gws_calendar_router_die "authenticated user is unavailable for '${GWS_CALENDAR_ROUTER_ALIAS}'" 69
+
+  [ "$observed_user" = "$GWS_CALENDAR_ROUTER_EXPECTED_USER" ] ||
+    gws_calendar_router_die "profile mismatch: expected '${GWS_CALENDAR_ROUTER_EXPECTED_USER}', observed '${observed_user}'" 69
+
+  printf '%s' "$status_json" | jq -e '.token_valid == true and .has_refresh_token == true' >/dev/null 2>&1 ||
+    gws_calendar_router_die "token is invalid or refresh token is unavailable for '${GWS_CALENDAR_ROUTER_ALIAS}'" 69
+
+  printf '%s' "$status_json" | jq -e '
+    (.scopes // [])
+    | any(. == "https://www.googleapis.com/auth/calendar"
+          or startswith("https://www.googleapis.com/auth/calendar."))
+  ' >/dev/null 2>&1 ||
+    gws_calendar_router_die "Calendar OAuth scope is missing for '${GWS_CALENDAR_ROUTER_ALIAS}'" 69
+}
+
+gws_calendar_router_resolve_one() {
+  local lookup="$1"
+  gws_calendar_router_find_profile "$lookup" ||
+    gws_calendar_router_die "unknown account '${lookup}'" 64
+  printf 'alias=%s user=%s profile=%s\n' \
+    "$GWS_CALENDAR_ROUTER_ALIAS" \
+    "$GWS_CALENDAR_ROUTER_EXPECTED_USER" \
+    "$GWS_CALENDAR_ROUTER_PROFILE_DIR"
+}
+
+gws_calendar_router_for_each_profile() {
+  local action="$1"
+  local profile_alias=""
+  local expected_user=""
+  local profile_dir=""
+  local extra_field=""
+
+  gws_calendar_router_require_config
+  while IFS=$'\t' read -r profile_alias expected_user profile_dir extra_field ||
+    [ -n "${profile_alias}${expected_user}${profile_dir}${extra_field}" ]; do
+    case "$profile_alias" in
+      ''|'#'*) continue ;;
+    esac
+
+    case "$action" in
+      resolve)
+        gws_calendar_router_resolve_one "$profile_alias"
+        ;;
+      status)
+        gws_calendar_router_preflight "$profile_alias"
+        printf 'alias=%s user=%s token_valid=true calendar_scope=true profile=%s\n' \
+          "$GWS_CALENDAR_ROUTER_ALIAS" \
+          "$GWS_CALENDAR_ROUTER_EXPECTED_USER" \
+          "$GWS_CALENDAR_ROUTER_PROFILE_DIR"
+        ;;
+      *) gws_calendar_router_die "unsupported internal action '${action}'" 70 ;;
+    esac
+  done < "$GWS_CALENDAR_ROUTER_CONFIG"
+}
+
+GWS_CALENDAR_ROUTER_FIXED_ACCOUNT=""
+case "$GWS_CALENDAR_ROUTER_COMMAND" in
+  gws-calendar-account) ;;
+  gws-calendar-*) GWS_CALENDAR_ROUTER_FIXED_ACCOUNT="${GWS_CALENDAR_ROUTER_COMMAND#gws-calendar-}" ;;
+  *) gws_calendar_router_die "unsupported command name '${GWS_CALENDAR_ROUTER_COMMAND}'" 64 ;;
+esac
+
+if [ -n "$GWS_CALENDAR_ROUTER_FIXED_ACCOUNT" ]; then
+  case "${1:-}" in
+    -h|--help|help)
+      gws_calendar_router_usage
+      exit 0
+      ;;
+    status)
+      gws_calendar_router_preflight "$GWS_CALENDAR_ROUTER_FIXED_ACCOUNT"
+      printf 'alias=%s user=%s token_valid=true calendar_scope=true profile=%s\n' \
+        "$GWS_CALENDAR_ROUTER_ALIAS" \
+        "$GWS_CALENDAR_ROUTER_EXPECTED_USER" \
+        "$GWS_CALENDAR_ROUTER_PROFILE_DIR"
+      exit 0
+      ;;
+  esac
+  GWS_CALENDAR_ROUTER_LOOKUP="$GWS_CALENDAR_ROUTER_FIXED_ACCOUNT"
+else
+  case "${1:-}" in
+    -h|--help|help|'')
+      gws_calendar_router_usage
+      [ -n "${1:-}" ] && exit 0
+      exit 64
+      ;;
+    resolve)
+      shift
+      if [ -n "${1:-}" ]; then
+        gws_calendar_router_resolve_one "$1"
+      else
+        gws_calendar_router_for_each_profile resolve
+      fi
+      exit 0
+      ;;
+    status)
+      shift
+      if [ -n "${1:-}" ]; then
+        gws_calendar_router_preflight "$1"
+        printf 'alias=%s user=%s token_valid=true calendar_scope=true profile=%s\n' \
+          "$GWS_CALENDAR_ROUTER_ALIAS" \
+          "$GWS_CALENDAR_ROUTER_EXPECTED_USER" \
+          "$GWS_CALENDAR_ROUTER_PROFILE_DIR"
+      else
+        gws_calendar_router_for_each_profile status
+      fi
+      exit 0
+      ;;
+    *)
+      GWS_CALENDAR_ROUTER_LOOKUP="$1"
+      shift
+      ;;
+  esac
+fi
+
+[ "${1:-}" = "--" ] && shift
+[ "$#" -gt 0 ] || {
+  gws_calendar_router_usage >&2
+  exit 64
+}
+
+gws_calendar_router_preflight "$GWS_CALENDAR_ROUTER_LOOKUP"
+exec env \
+  -u GOOGLE_WORKSPACE_CLI_TOKEN \
+  -u GOOGLE_APPLICATION_CREDENTIALS \
+  -u GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE \
+  -u GOOGLE_WORKSPACE_CLI_CLIENT_ID \
+  -u GOOGLE_WORKSPACE_CLI_CLIENT_SECRET \
+  GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$GWS_CALENDAR_ROUTER_PROFILE_DIR" \
+  gws calendar "$@"

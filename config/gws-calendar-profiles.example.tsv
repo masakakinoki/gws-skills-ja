@@ -1,0 +1,3 @@
+# alias<TAB>expected-user-email<TAB>absolute-gws-config-directory
+work	work@example.com	/absolute/path/to/.config/gws-work
+personal	person@example.com	/absolute/path/to/.config/gws-personal

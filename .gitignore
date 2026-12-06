@@ -1,0 +1,21 @@
+# gws-skill-bundle .gitignore
+# 目的: OS が自動生成するファイルと、認証情報・シークレット系ファイルを
+#       Git 管理対象（git status / コミット対象）に出さないようにする。
+
+# --- macOS / OS 生成ファイル ---
+.DS_Store
+**/.DS_Store
+
+# --- 環境変数ファイル ---
+.env
+.env.*
+
+# --- 認証情報 / シークレット（誤コミット防止）---
+client_secret*.json
+credentials*.json
+token*.json
+*.key
+*.pem
+*.p12
+credentials.enc
+.encryption_key
